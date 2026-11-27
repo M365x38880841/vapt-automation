@@ -456,6 +456,7 @@ fi
 #   baseline — passive scan only: no attack payloads, safe, fast, good first pass.
 #   full      — active scan: sends attack payloads, confirm RoE explicitly covers this.
 ZAP_OUT="${OUT_WEB}/zap"
+ZAP_SCAN_FAILED=false
 mkdir -p "${ZAP_OUT}"
 
 if _step_is_skipped "zap"; then
@@ -482,68 +483,85 @@ else
         ZAP_CONCURRENCY="${ZAP_CONCURRENCY:-4}"
         log INFO "ZAP scan mode: ${ZAP_SCAN_MODE:-baseline} (script: ${ZAP_SCRIPT}, concurrency: ${ZAP_CONCURRENCY})"
 
-        # Build list of targets that still need scanning.
-        _zap_pending=()
-        for _zt in ${WEB_TARGETS}; do
-            _zap_safe="${_zt//[^a-zA-Z0-9._-]/_}"
-            if [[ -f "${ZAP_OUT}/${_zap_safe}/zap_report.html" ]]; then
-                log INFO "ZAP: already scanned, skipping: ${_zt}"
-            else
-                _zap_pending+=("${_zt}")
-            fi
-        done
-
-        if [[ ${#_zap_pending[@]} -eq 0 ]]; then
-            log OK "All ZAP targets already scanned — skipping"
+        if [[ ! "${ZAP_CONCURRENCY}" =~ ^[1-9][0-9]*$ ]]; then
+            log ERROR "Invalid ZAP_CONCURRENCY='${ZAP_CONCURRENCY}' — expected a positive integer; ZAP scan skipped."
+            ZAP_SCAN_FAILED=true
         else
-            log INFO "${#_zap_pending[@]} ZAP target(s) pending. You will be prompted for each one."
-            log INFO "Max concurrent scans: ${ZAP_CONCURRENCY} (set ZAP_CONCURRENCY in config.env to change)"
-            _zap_pids=()
-            for _zt in "${_zap_pending[@]}"; do
-                # Per-target gate: wait for any in-flight scans to clear the concurrency
-                # slot before prompting — operator sees current load before deciding.
-                while [[ ${#_zap_pids[@]} -ge ${ZAP_CONCURRENCY} ]]; do
-                    log INFO "Concurrency limit (${ZAP_CONCURRENCY}) reached — waiting for a slot to free..."
-                    wait -n 2>/dev/null || true
-                    _zap_alive=()
-                    for _zp in "${_zap_pids[@]+"${_zap_pids[@]}"}"; do
-                        kill -0 "${_zp}" 2>/dev/null && _zap_alive+=("${_zp}") || true
-                    done
-                    _zap_pids=("${_zap_alive[@]+"${_zap_alive[@]}"}")
-                done
-
-                _running=${#_zap_pids[@]}
-                if ! checkpoint "Scan ${_zt}? (${_running} scan(s) currently running)"; then
-                    log INFO "Skipped: ${_zt}"
-                    continue
-                fi
-
+            _zap_pending=()
+            for _zt in ${WEB_TARGETS}; do
                 _zap_safe="${_zt//[^a-zA-Z0-9._-]/_}"
-                _zap_tgt_out="${ZAP_OUT}/${_zap_safe}"
-                mkdir -p "${_zap_tgt_out}"
-                log_cmd "docker run ... zaproxy ${ZAP_SCRIPT} -t ${_zt}"
-                docker run --rm \
-                    --network host \
-                    -v "${_zap_tgt_out}:/zap/wrk:rw" \
-                    "${ZAP_IMAGE}" \
-                    "${ZAP_SCRIPT}" \
-                        -t "${_zt}" \
-                        -r "zap_report.html" \
-                        -J "zap_report.json" \
-                        -x "zap_report.xml" \
-                        -I \
-                    >> "${_zap_tgt_out}/zap.log" 2>&1 &
-                _zap_pids+=($!)
-                log INFO "ZAP scanning ${_zt} (PID ${_zap_pids[-1]}) → ${_zap_tgt_out}/zap_report.html"
+                if [[ -s "${ZAP_OUT}/${_zap_safe}/zap_report.html" ]]; then
+                    log INFO "ZAP: already scanned, skipping: ${_zt}"
+                else
+                    _zap_pending+=("${_zt}")
+                fi
             done
 
-            # Wait for all remaining in-flight scans to finish.
-            if [[ ${#_zap_pids[@]} -gt 0 ]]; then
-                log INFO "Waiting for ${#_zap_pids[@]} ZAP scan(s) to complete..."
-                wait "${_zap_pids[@]}" 2>/dev/null || true
+            _zap_pids=()
+            _zap_targets=()
+            _zap_wait_one() {
+                local _pid="${_zap_pids[0]}" _target="${_zap_targets[0]}" _rc=0
+                local _safe="${_target//[^a-zA-Z0-9._-]/_}"
+                local _report="${ZAP_OUT}/${_safe}/zap_report.html"
+                local _log="${ZAP_OUT}/${_safe}/zap.log"
+
+                wait "${_pid}" || _rc=$?
+                if [[ ! -s "${_report}" ]]; then
+                    log ERROR "ZAP produced no HTML report for ${_target} (container exit ${_rc}). See ${_log}"
+                    ZAP_SCAN_FAILED=true
+                elif [[ "${_rc}" -ne 0 ]]; then
+                    log WARN "ZAP exited with code ${_rc} for ${_target}, but produced a report: ${_report}"
+                else
+                    log OK "ZAP report created for ${_target} → ${_report}"
+                fi
+                _zap_pids=("${_zap_pids[@]:1}")
+                _zap_targets=("${_zap_targets[@]:1}")
+            }
+
+            if [[ ${#_zap_pending[@]} -eq 0 ]]; then
+                log OK "All ZAP targets already have HTML reports — skipping"
+            else
+                log INFO "${#_zap_pending[@]} ZAP target(s) pending. You will be prompted for each one."
+                log INFO "Max concurrent scans: ${ZAP_CONCURRENCY} (set ZAP_CONCURRENCY in config.env to change)"
+                for _zt in "${_zap_pending[@]}"; do
+                    while [[ ${#_zap_pids[@]} -ge ${ZAP_CONCURRENCY} ]]; do
+                        log INFO "Concurrency limit (${ZAP_CONCURRENCY}) reached — waiting for a scan to finish..."
+                        _zap_wait_one
+                    done
+
+                    _running=${#_zap_pids[@]}
+                    if ! checkpoint "Scan ${_zt}? (${_running} scan(s) currently running)"; then
+                        log INFO "Skipped: ${_zt}"
+                        continue
+                    fi
+
+                    _zap_safe="${_zt//[^a-zA-Z0-9._-]/_}"
+                    _zap_tgt_out="${ZAP_OUT}/${_zap_safe}"
+                    mkdir -p "${_zap_tgt_out}"
+                    log_cmd "docker run ... zaproxy ${ZAP_SCRIPT} -t ${_zt}"
+                    docker run --rm \
+                        --network host \
+                        -v "${_zap_tgt_out}:/zap/wrk:rw" \
+                        "${ZAP_IMAGE}" \
+                        "${ZAP_SCRIPT}" \
+                            -t "${_zt}" \
+                            -r "zap_report.html" \
+                            -J "zap_report.json" \
+                            -x "zap_report.xml" \
+                            -I \
+                        >> "${_zap_tgt_out}/zap.log" 2>&1 &
+                    _zap_pids+=("$!")
+                    _zap_targets+=("${_zt}")
+                    log INFO "ZAP scanning ${_zt} (PID ${_zap_pids[-1]}) → ${_zap_tgt_out}/zap_report.html"
+                done
+
+                while [[ ${#_zap_pids[@]} -gt 0 ]]; do
+                    log INFO "Waiting for ${#_zap_pids[@]} ZAP scan(s) to complete..."
+                    _zap_wait_one
+                done
             fi
-            log OK "ZAP scans complete → ${ZAP_OUT}/"
-            unset _zap_pids _zap_pending _zap_alive _zap_safe _zap_tgt_out _zt _zp
+            unset -f _zap_wait_one
+            unset _zap_pids _zap_targets _zap_pending _zap_safe _zap_tgt_out _zt _running
         fi
     fi
 fi
@@ -630,4 +648,8 @@ echo -e "    • PingCastle: run from a Windows domain-joined machine"
 echo -e "    • Purple Knight: run from Windows — collect PDF report"
 echo -e "    • Review ScoutSuite HTML reports when background jobs complete"
 echo ""
+if [[ "${ZAP_SCAN_FAILED}" == "true" ]]; then
+    log ERROR "One or more ZAP scans did not produce an HTML report. Review the per-target zap.log files and rerun after resolving the error."
+    exit 1
+fi
 log OK "Phase 2 automated components complete."
