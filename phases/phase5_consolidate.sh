@@ -19,39 +19,51 @@ mkdir -p "${EVIDENCE_DIR}"/{network,ad,cloud,web,cracked}
 log INFO "Consolidating evidence files from all phases..."
 
 if ls "${OUTPUT_BASE_DIR}"/phase1/network/fullscan.* 2>/dev/null | head -1 | grep -q .; then
-    cp -u "${OUTPUT_BASE_DIR}"/phase1/network/fullscan.* "${EVIDENCE_DIR}/network/" 2>/dev/null || true
+    cp -f "${OUTPUT_BASE_DIR}"/phase1/network/fullscan.* "${EVIDENCE_DIR}/network/" 2>/dev/null || true
     log OK "Nmap full scan copied"
 else
     log WARN "Nmap full scan not yet available — skipping"
 fi
 
 if ls "${OUTPUT_BASE_DIR}"/phase1/ad/bloodhound/*.zip 2>/dev/null | head -1 | grep -q .; then
-    cp -u "${OUTPUT_BASE_DIR}"/phase1/ad/bloodhound/*.zip "${EVIDENCE_DIR}/ad/" 2>/dev/null || true
+    cp -f "${OUTPUT_BASE_DIR}"/phase1/ad/bloodhound/*.zip "${EVIDENCE_DIR}/ad/" 2>/dev/null || true
     log OK "BloodHound ZIPs copied"
 else
     log WARN "BloodHound ZIPs not found — skipping"
 fi
 
-# ScoutSuite writes per-subscription: scoutsuite/<sub_id>/report.html — use wildcard.
-if [[ -d "${OUTPUT_BASE_DIR}/phase2/cloud/scoutsuite" ]] \
-    && find "${OUTPUT_BASE_DIR}/phase2/cloud/scoutsuite" -name 'report.html' 2>/dev/null | head -1 | grep -q .; then
-    find "${OUTPUT_BASE_DIR}/phase2/cloud/scoutsuite" -name 'report.html' -exec cp -u {} "${EVIDENCE_DIR}/cloud/" \; 2>/dev/null || true
-    log OK "ScoutSuite report(s) copied"
+# Preserve each ScoutSuite subscription directory; report.html basenames collide
+# when reports are flattened into one evidence directory.
+SCOUT_SOURCE="${OUTPUT_BASE_DIR}/phase2/cloud/scoutsuite"
+SCOUT_EVIDENCE="${EVIDENCE_DIR}/cloud/scoutsuite"
+SCOUT_REPORT_COUNT=0
+if [[ -d "${SCOUT_SOURCE}" ]]; then
+    while IFS= read -r -d '' _scout_report; do
+        _scout_relative="${_scout_report#${SCOUT_SOURCE}/}"
+        _scout_destination="${SCOUT_EVIDENCE}/${_scout_relative}"
+        mkdir -p "$(dirname "${_scout_destination}")"
+        cp -f "${_scout_report}" "${_scout_destination}"
+        SCOUT_REPORT_COUNT=$(( SCOUT_REPORT_COUNT + 1 ))
+    done < <(find "${SCOUT_SOURCE}" -type f -name 'report.html' -print0 2>/dev/null)
+fi
+if [[ "${SCOUT_REPORT_COUNT}" -gt 0 ]]; then
+    log OK "ScoutSuite report(s) copied with subscription paths (${SCOUT_REPORT_COUNT})"
 else
     log WARN "ScoutSuite reports not found — skipping"
 fi
+unset SCOUT_SOURCE SCOUT_EVIDENCE SCOUT_REPORT_COUNT _scout_report _scout_relative _scout_destination
 
 if ls "${OUTPUT_BASE_DIR}"/phase3/ad/cracked_*.txt 2>/dev/null | head -1 | grep -q .; then
-    cp -u "${OUTPUT_BASE_DIR}"/phase3/ad/cracked_*.txt "${EVIDENCE_DIR}/cracked/" 2>/dev/null || true
+    cp -f "${OUTPUT_BASE_DIR}"/phase3/ad/cracked_*.txt "${EVIDENCE_DIR}/cracked/" 2>/dev/null || true
     log OK "Cracked credentials copied"
 else
     log WARN "No cracked credential files yet — skipping"
 fi
 
-cp -u "${OUTPUT_BASE_DIR}"/phase3/ad/responder_session.log "${EVIDENCE_DIR}/ad/" 2>/dev/null || true
-cp -u "${OUTPUT_BASE_DIR}"/phase3/cloud/public_blob_poc.txt "${EVIDENCE_DIR}/cloud/" 2>/dev/null || true
-cp -u "${OUTPUT_BASE_DIR}"/phase4/ad/dcsync_poc.txt "${EVIDENCE_DIR}/ad/" 2>/dev/null || true
-cp -u "${OUTPUT_BASE_DIR}"/phase4/blast_radius/blast_radius_summary.md "${EVIDENCE_DIR}/" 2>/dev/null || true
+cp -f "${OUTPUT_BASE_DIR}"/phase3/ad/responder_session.log "${EVIDENCE_DIR}/ad/" 2>/dev/null || true
+cp -f "${OUTPUT_BASE_DIR}"/phase3/cloud/public_blob_poc.txt "${EVIDENCE_DIR}/cloud/" 2>/dev/null || true
+cp -f "${OUTPUT_BASE_DIR}"/phase4/ad/dcsync_poc.txt "${EVIDENCE_DIR}/ad/" 2>/dev/null || true
+cp -f "${OUTPUT_BASE_DIR}"/phase4/blast_radius/blast_radius_summary.md "${EVIDENCE_DIR}/" 2>/dev/null || true
 
 # ─── COUNT FINDINGS FROM AUTOMATED OUTPUTS ────────────────────────────────────
 KERB_COUNT=$(grep -c 'krb5tgs'   "${EVIDENCE_DIR}/cracked/cracked_tgs.txt"   2>/dev/null || true)
@@ -103,11 +115,11 @@ if [[ "${CHECK_FAILED_COUNT}" -gt 0 ]]; then
 fi
 
 # Copy AD CS and SMB vuln evidence
-cp -u "${OUTPUT_BASE_DIR}/phase2/ad/ad_checks/adcs/"* "${EVIDENCE_DIR}/ad/" 2>/dev/null && log OK "AD CS certipy output copied" || true
-cp -u "${OUTPUT_BASE_DIR}/phase2/network/smb_vuln_checks.txt" "${EVIDENCE_DIR}/network/" 2>/dev/null || true
+cp -f "${OUTPUT_BASE_DIR}/phase2/ad/ad_checks/adcs/"* "${EVIDENCE_DIR}/ad/" 2>/dev/null && log OK "AD CS certipy output copied" || true
+cp -f "${OUTPUT_BASE_DIR}/phase2/network/smb_vuln_checks.txt" "${EVIDENCE_DIR}/network/" 2>/dev/null || true
 # ZAP DAST reports — one subdirectory per scanned target
 if [[ -d "${OUTPUT_BASE_DIR}/phase2/web/zap" ]]; then
-    cp -ur "${OUTPUT_BASE_DIR}/phase2/web/zap" "${EVIDENCE_DIR}/web/" 2>/dev/null && log OK "ZAP DAST reports copied" || true
+    cp -rf "${OUTPUT_BASE_DIR}/phase2/web/zap" "${EVIDENCE_DIR}/web/" 2>/dev/null && log OK "ZAP DAST reports copied" || true
 fi
 ZAP_TARGET_COUNT=0
 if [[ -d "${OUTPUT_BASE_DIR}/phase2/web/zap" ]]; then
@@ -192,32 +204,25 @@ fi)
 
 ---
 
-### Finding 002 — LLMNR/NBT-NS Poisoning — Unauthenticated NTLMv2 Hash Capture
-**Severity:** CRITICAL
-**CVSS 3.1 Score:** 8.8
-**MITRE ATT&CK:** T1557.001 — LLMNR/NBT-NS Poisoning and SMB Relay
-**Affected Asset(s):** All Windows hosts on internal network segment
+### Finding 002 — [TITLE — COMPLETE MANUALLY]
+**Severity:** [CRITICAL/HIGH/MEDIUM/LOW]
+**CVSS 3.1 Score:** [X.X]
+**MITRE ATT&CK:** [Txx.xxx — Technique Name]
+**Affected Asset(s):** [hostname / IP / resource]
 
 **Evidence:**
 \`\`\`
-[Screenshot reference: evidence/ad/responder_session.log]
-[Screenshot: NTLMv2 hash captured for user <username> from host <hostname>]
+[Reference verified output and screenshot]
 \`\`\`
 
 **Business Impact:**
-> Any host on the internal network segment that uses LLMNR/NBT-NS name resolution
-> (default enabled on all Windows systems) will broadcast authentication requests
-> that can be intercepted without any credentials, yielding crackable NTLMv2 password
-> hashes. Cracked hashes provide plaintext passwords or Pass-the-Hash access.
+> [MANUAL] Describe impact supported by the evidence collected for this engagement.
 
 **Remediation Steps:**
-> 1. Disable LLMNR via GPO: Computer Configuration > Administrative Templates > Network > DNS Client > Turn off multicast name resolution = ENABLED
-> 2. Disable NBT-NS: Network adapter properties > TCP/IP > WINS > Disable NetBIOS over TCP/IP
-> 3. Enforce SMB Signing domain-wide: Computer Configuration > Windows Settings > Security Settings > Local Policies > Security Options > Microsoft network server: Digitally sign communications (always) = ENABLED
-> 4. Deploy Defender for Identity to detect and alert on LLMNR poisoning attempts
+> [MANUAL] Provide specific remediation steps for the verified finding.
 
-**Owner:** Networking / Infrasec
-**References:** https://attack.mitre.org/techniques/T1557/001/
+**Owner:** [TEAM]
+**References:** [CVE / KB / OWASP / MITRE URL]
 
 ---
 
@@ -249,7 +254,7 @@ done)
 
 | Technique ID | Tactic | Technique Name | Finding Ref | Severity |
 |---|---|---|---|---|
-| T1557.001 | Credential Access | LLMNR/NBT-NS Poisoning | Finding 002 | CRITICAL |
+| [Txx.xxx] | [TACTIC] | [TECHNIQUE] | Finding 002 | [SEVERITY] |
 | T1558.003 | Credential Access | Kerberoasting | [COMPLETE] | |
 | T1558.004 | Credential Access | AS-REP Roasting | [COMPLETE] | |
 | T1550.002 | Lateral Movement | Pass-the-Hash | [COMPLETE] | |

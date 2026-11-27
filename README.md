@@ -214,6 +214,7 @@ Copy `config.env.example` to `config.env` and set every value before running Pha
 |----------|---------|-------------|
 | `WEB_TARGETS` | `http://intranet.hashem.local` | Space-separated in-scope web URLs for ZAP |
 | `ZAP_SCAN_MODE` | `baseline` | `baseline` = passive only; `full` = active (confirm RoE covers active attacks) |
+| `ZAP_PORT_BASE` | `8090` | Starting local API port; free ports are allocated per concurrent ZAP scan |
 
 ### Wordlists
 

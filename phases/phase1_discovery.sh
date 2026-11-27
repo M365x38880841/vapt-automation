@@ -510,16 +510,15 @@ else
     # newer versions honour -o; running from the target dir covers both.
     bg_run "bloodhound_collect" \
         "${OUT_AD}/bloodhound_collect.log" \
-        bash -c "cd '${BH_OUT_DIR}' && \
-            '${BLOODHOUND_BIN:-bloodhound-python}' \
-            -u '${DOMAIN_USER}' \
-            -p '${DOMAIN_PASS}' \
-            -d '${DOMAIN_NAME}' \
-            -ns '${PRIMARY_DC}' \
+        bash -c 'cd "$1" && exec "${BLOODHOUND_BIN:-bloodhound-python}" \
+            -u "$DOMAIN_USER" \
+            -p "$DOMAIN_PASS" \
+            -d "$DOMAIN_NAME" \
+            -ns "$PRIMARY_DC" \
             -c All \
             --zip \
-            -w '${BH_WORKERS:-20}' \
-            -o '${BH_OUT_DIR}'"
+            -w "${BH_WORKERS:-20}" \
+            -o "$1"' _ "${BH_OUT_DIR}"
     log INFO "BloodHound collection running in background."
 fi
 

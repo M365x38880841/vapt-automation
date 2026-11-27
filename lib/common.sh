@@ -1006,7 +1006,7 @@ cleanup_on_exit() {
     echo -e "\n${YELLOW}Interrupt received. Stopping background jobs...${RESET}"
     # Empty-array guard under `set -u`: older bash errors on "${arr[@]}" when arr
     # is empty/unset.  If no background jobs were launched, there's nothing to kill.
-    if [[ ${#BG_JOB_PIDS[@]:-0} -eq 0 ]]; then
+    if [[ ${#BG_JOB_PIDS[@]} -eq 0 ]]; then
         log WARN "Session interrupted by operator (no background jobs to kill)"
         exit 1
     fi

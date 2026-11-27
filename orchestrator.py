@@ -368,10 +368,6 @@ def run_phase(phase_num: int, config: dict, creds: dict, dry_run: bool, log_file
         error("Testing blocked outside business hours. Exiting.")
         sys.exit(1)
 
-    # Log phase start
-    with open(log_file, "a") as lf:
-        lf.write(f"\n## [{ts()}] PHASE {phase_num} START — {phase['name']}\n")
-
     # Show what is automated vs manual
     if phase.get("manual_steps"):
         warn(f"Phase {phase_num} has {len(phase['manual_steps'])} manual step(s).")
@@ -381,13 +377,13 @@ def run_phase(phase_num: int, config: dict, creds: dict, dry_run: bool, log_file
         print(f"\n{BOLD}{Y}Phase {phase_num} ({phase['name']}) is fully manual.{RESET}")
         if phase.get("manual_steps"):
             manual_gate(phase["manual_steps"], phase_num)
-        return
+        return True
 
     # Run automated script
     script_path = Path(__file__).parent / phase["script"]
     if not script_path.exists():
         error(f"Phase script not found: {script_path}")
-        return
+        return False
 
     if dry_run:
         info(f"[DRY-RUN] Would execute: {script_path}")
@@ -415,7 +411,12 @@ def run_phase(phase_num: int, config: dict, creds: dict, dry_run: bool, log_file
         env["ONLY_STEPS"] = only
         info(f"Running only steps: {only}")
 
-    checkpoint(f"Execute Phase {phase_num}: {phase['name']}")
+    if not checkpoint(f"Execute Phase {phase_num}: {phase['name']}"):
+        info(f"Phase {phase_num} skipped by operator.")
+        return None
+
+    with open(log_file, "a") as lf:
+        lf.write(f"\n## [{ts()}] PHASE {phase_num} START — {phase['name']}\n")
 
     result = subprocess.run(
         ["bash", str(script_path)],
@@ -425,8 +426,11 @@ def run_phase(phase_num: int, config: dict, creds: dict, dry_run: bool, log_file
 
     if result.returncode != 0:
         warn(f"Phase {phase_num} script exited with code {result.returncode}.")
-    else:
-        ok(f"Phase {phase_num} automated components complete.")
+        with open(log_file, "a") as lf:
+            lf.write(f"## [{ts()}] PHASE {phase_num} FAILED — exit code {result.returncode}\n")
+        return False
+
+    ok(f"Phase {phase_num} automated components complete.")
 
     # Manual steps follow automated
     if phase.get("manual_steps"):
@@ -435,6 +439,7 @@ def run_phase(phase_num: int, config: dict, creds: dict, dry_run: bool, log_file
 
     with open(log_file, "a") as lf:
         lf.write(f"## [{ts()}] PHASE {phase_num} END\n")
+    return True
 
 # ─── MAIN ─────────────────────────────────────────────────────────────────────
 
@@ -516,11 +521,16 @@ def main():
         if log_file.exists():
             content = log_file.read_text()
             for num, p in PHASES.items():
-                started = f"PHASE {num} START" in content
-                ended   = f"PHASE {num} END"   in content
-                if ended:
+                phase_status = None
+                for line in content.splitlines():
+                    match = re.search(rf"\bPHASE {num} (START|END|FAILED)\b", line)
+                    if match:
+                        phase_status = match.group(1)
+                if phase_status == "END":
                     symbol = f"{G}✔  Complete   {RESET}"
-                elif started:
+                elif phase_status == "FAILED":
+                    symbol = f"{R}✘  Failed     {RESET}"
+                elif phase_status == "START":
                     symbol = f"{Y}⏳ In Progress{RESET}"
                 else:
                     symbol = f"{R}✘  Not Started{RESET}"
@@ -663,12 +673,18 @@ def main():
         creds = collect_credentials(sorted(all_secrets_needed))
 
     # ── Run phases in order
+    phase_failed = False
     for phase_num in sorted(phases_to_run):
         if phase_num not in PHASES:
             warn(f"Unknown phase: {phase_num}. Skipping.")
             continue
-        run_phase(phase_num, config, creds, args.dry_run, log_file,
-                  skip=args.skip, only=args.only)
+        phase_result = run_phase(phase_num, config, creds, args.dry_run, log_file,
+                                 skip=args.skip, only=args.only)
+        if phase_result is False:
+            phase_failed = True
+            break
+        if phase_result is None:
+            continue
         if phase_num < max(phases_to_run):
             if args.dry_run or os.environ.get("AUTO_APPROVE", "false").lower() == "true":
                 continue
@@ -682,6 +698,9 @@ def main():
                 warn("Engagement paused by operator.")
                 break
 
+    if phase_failed:
+        error(f"Orchestrator stopped after a failed phase. Log: {log_file}")
+        sys.exit(1)
     ok(f"Orchestrator finished. Log: {log_file}")
 
 if __name__ == "__main__":

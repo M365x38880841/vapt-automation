@@ -208,11 +208,12 @@ Spray is off by default because it carries account lockout risk. `SPRAY_MAX_ATTE
 WEB_TARGETS="http://intranet.hashem.local https://portal.hashem.local"
 ZAP_SCAN_MODE="baseline"   # baseline = passive; full = active (sends attack payloads)
 ZAP_CONCURRENCY="4"        # Max concurrent ZAP Docker containers
+ZAP_PORT_BASE="8090"       # First ZAP API port; free ports are allocated per scan
 ```
 
 `ZAP_SCAN_MODE="baseline"` is the safe default. It crawls the application and reports on passive observations (missing headers, information disclosure, insecure cookies) without sending attack payloads. Use `full` only when the RoE explicitly covers active web testing and the application owners have been notified.
 
-`ZAP_CONCURRENCY` prevents the attacker machine from running 20 Docker containers simultaneously against 20 web targets. Default 4 is appropriate for a 4-vCPU box. Each ZAP container consumes approximately 512MB RAM and one vCPU during an active scan.
+`ZAP_CONCURRENCY` prevents the attacker machine from running 20 Docker containers simultaneously against 20 web targets. Default 4 is appropriate for a 4-vCPU box. Each ZAP container consumes approximately 512MB RAM and one vCPU during an active scan. Because host networking shares listener ports with the host, each container gets a distinct free ZAP API port starting at `ZAP_PORT_BASE` (default 8090), avoiding BloodHound's port 8080.
 
 ### Operational constraints
 

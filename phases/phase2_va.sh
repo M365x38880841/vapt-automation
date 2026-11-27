@@ -481,10 +481,16 @@ else
         esac
         # Max concurrent ZAP containers — configurable via config.env, default 4.
         ZAP_CONCURRENCY="${ZAP_CONCURRENCY:-4}"
+        # ZAP's packaged scan scripts use a local API listener; host networking
+        # means each scan needs its own free port, distinct from BloodHound's 8080.
+        ZAP_PORT_BASE="${ZAP_PORT_BASE:-8090}"
         log INFO "ZAP scan mode: ${ZAP_SCAN_MODE:-baseline} (script: ${ZAP_SCRIPT}, concurrency: ${ZAP_CONCURRENCY})"
 
         if [[ ! "${ZAP_CONCURRENCY}" =~ ^[1-9][0-9]*$ ]]; then
             log ERROR "Invalid ZAP_CONCURRENCY='${ZAP_CONCURRENCY}' — expected a positive integer; ZAP scan skipped."
+            ZAP_SCAN_FAILED=true
+        elif [[ ! "${ZAP_PORT_BASE}" =~ ^[1-9][0-9]{0,4}$ ]] || (( ZAP_PORT_BASE > 65535 )); then
+            log ERROR "Invalid ZAP_PORT_BASE='${ZAP_PORT_BASE}' — expected a TCP port from 1 to 65535; ZAP scan skipped."
             ZAP_SCAN_FAILED=true
         else
             _zap_pending=()
@@ -499,6 +505,7 @@ else
 
             _zap_pids=()
             _zap_targets=()
+            _zap_port_next="${ZAP_PORT_BASE}"
             _zap_wait_one() {
                 local _pid="${_zap_pids[0]}" _target="${_zap_targets[0]}" _rc=0
                 local _safe="${_target//[^a-zA-Z0-9._-]/_}"
@@ -535,15 +542,46 @@ else
                         continue
                     fi
 
+                    _zap_port="${_zap_port_next}"
+                    while (( _zap_port <= 65535 )) && ! python3 -c '
+import socket, sys
+port = int(sys.argv[1])
+for family, address in ((socket.AF_INET, ("0.0.0.0", port)),
+                        (socket.AF_INET6, ("::", port))):
+    try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+    except OSError:
+        if family == socket.AF_INET6:
+            continue
+        sys.exit(1)
+    try:
+        if family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        sock.bind(address)
+    except OSError:
+        sys.exit(1)
+    finally:
+        sock.close()
+' "${_zap_port}" 2>/dev/null; do
+                        _zap_port=$(( _zap_port + 1 ))
+                    done
+                    if (( _zap_port > 65535 )); then
+                        log ERROR "No free TCP port available for ZAP listener; cannot start scan for ${_zt}."
+                        ZAP_SCAN_FAILED=true
+                        continue
+                    fi
+                    _zap_port_next=$(( _zap_port + 1 ))
+
                     _zap_safe="${_zt//[^a-zA-Z0-9._-]/_}"
                     _zap_tgt_out="${ZAP_OUT}/${_zap_safe}"
                     mkdir -p "${_zap_tgt_out}"
-                    log_cmd "docker run ... zaproxy ${ZAP_SCRIPT} -t ${_zt}"
+                    log_cmd "docker run ... zaproxy ${ZAP_SCRIPT} -P ${_zap_port} -t ${_zt}"
                     docker run --rm \
                         --network host \
                         -v "${_zap_tgt_out}:/zap/wrk:rw" \
                         "${ZAP_IMAGE}" \
                         "${ZAP_SCRIPT}" \
+                            -P "${_zap_port}" \
                             -t "${_zt}" \
                             -r "zap_report.html" \
                             -J "zap_report.json" \
@@ -552,7 +590,7 @@ else
                         >> "${_zap_tgt_out}/zap.log" 2>&1 &
                     _zap_pids+=("$!")
                     _zap_targets+=("${_zt}")
-                    log INFO "ZAP scanning ${_zt} (PID ${_zap_pids[-1]}) → ${_zap_tgt_out}/zap_report.html"
+                    log INFO "ZAP scanning ${_zt} (PID ${_zap_pids[-1]}, API port ${_zap_port}) → ${_zap_tgt_out}/zap_report.html"
                 done
 
                 while [[ ${#_zap_pids[@]} -gt 0 ]]; do
@@ -561,7 +599,7 @@ else
                 done
             fi
             unset -f _zap_wait_one
-            unset _zap_pids _zap_targets _zap_pending _zap_safe _zap_tgt_out _zt _running
+            unset _zap_pids _zap_targets _zap_pending _zap_safe _zap_tgt_out _zt _running _zap_port _zap_port_next
         fi
     fi
 fi
